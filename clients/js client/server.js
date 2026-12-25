@@ -1,65 +1,88 @@
-const WebSocket = require('ws');
+// Serves the web client and bridges browser WebSockets to the C server over TCP.
+// Usage: node server.js [tcp_server_port]
+const fs = require('fs');
+const http = require('http');
 const net = require('net');
+const path = require('path');
+const WebSocket = require('ws');
 
-const WS_PORT = 8080;
-const TCP_HOST = '127.0.0.1';
-let TCP_PORT = 2000;
+const WEB_PORT = Number(process.env.PORT) || 8080;
+const TCP_HOST = process.env.TCP_HOST || '127.0.0.1';
+const TCP_PORT = process.argv.length >= 3 ? Number(process.argv[2]) : 2000;
 
-if (process.argv.length >= 3) {
-    const portArg = parseInt(process.argv[2]);
-    if (portArg > 0 && portArg <= 65535) {
-        TCP_PORT = portArg;
-        console.log(`[CONFIG] Using TCP port ${TCP_PORT} from arguments`);
-    } else {
-        console.error(`[ERROR] Invalid port: ${process.argv[2]}`);
-        console.error(`Usage: node server.js [tcp_server_port]`);
-        process.exit(1);
-    }
+if (!Number.isInteger(TCP_PORT) || TCP_PORT < 1 || TCP_PORT > 65535) {
+    console.error(`[ERROR] Invalid port: ${process.argv[2]}`);
+    console.error('Usage: node server.js [tcp_server_port]');
+    process.exit(1);
 }
 
-const wss = new WebSocket.Server({ port: WS_PORT });
+// Only what the page needs is public, never the whole folder
+const PUBLIC = /^\/(index\.html|favicon\.svg|(app|assets|images)\/[\w./-]+)$/;
+const TYPES = {
+    '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+    '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png',
+};
 
-console.log(`[WS SERVER] Listening on port ${WS_PORT}`);
-console.log(`[INFO] WebSocket <-> TCP bridge started`);
-console.log(`[INFO] Connecting to C server at ${TCP_HOST}:${TCP_PORT}`);
-console.log('[INFO] Open browser: http://localhost:3000');
+const web = http.createServer((req, res) => {
+    const url = req.url.split('?')[0];
+    const name = url === '/' ? '/index.html' : url;
+    if (name === '/env.js') {
+        // The page served from here talks to this bridge, whatever env.js holds for the deployment
+        res.writeHead(200, { 'Content-Type': TYPES['.js'], 'Cache-Control': 'no-cache' }).end('window.__NETRIDE_CONFIG__ = { WS_URL: "" };\n');
+        return;
+    }
+    if (!PUBLIC.test(name) || name.includes('..')) {
+        res.writeHead(404).end('Not found');
+        return;
+    }
+    const file = fs.createReadStream(path.join(__dirname, name));
+    file.on('open', () => {
+        res.writeHead(200, { 'Content-Type': TYPES[path.extname(name)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+        file.pipe(res);
+    });
+    file.on('error', () => res.writeHead(404).end('Not found'));
+});
 
-wss.on('connection', (ws) => {
+const wss = new WebSocket.Server({ server: web, maxPayload: 1024 });
+
+const framing = import('./app/frames.mjs'); // shared with the browser
+
+wss.on('connection', async (ws) => {
     console.log('[WS] Browser client connected');
-    
-    const tcpClient = new net.Socket();
-    
-    tcpClient.connect(TCP_PORT, TCP_HOST, () => {
-        console.log('[TCP] Connected to C server');
-    });
-    
+    const tcp = net.connect(TCP_PORT, TCP_HOST, () => console.log('[TCP] Connected to C server'));
+    // Only the action is logged: the payload can carry a password
     ws.on('message', (data) => {
-        const message = data.toString();
-        console.log(`[WS -> TCP] ${message.substring(0, 50)}`);
-        tcpClient.write(message);
+        console.log(`[WS -> TCP] ${data.toString('latin1', 3, 15).trim()}`);
+        tcp.write(data);
     });
-    
-    tcpClient.on('data', (data) => {
-        const message = data.toString();
-        console.log(`[TCP -> WS] ${message.substring(0, 50)}`);
-        
-        if (ws.readyState === WebSocket.OPEN) {
-            ws.send(message);
-        }
-    });
-    
+    ws.on('error', (err) => console.error('[WS] Error:', err.message));
     ws.on('close', () => {
         console.log('[WS] Browser client disconnected');
-        tcpClient.end();
+        tcp.destroy();
     });
-    
-    tcpClient.on('close', () => {
+
+    tcp.on('error', (err) => console.error('[TCP] Error:', err.message));
+    tcp.on('close', () => {
         console.log('[TCP] Connection closed');
         ws.close();
     });
-    
-    tcpClient.on('error', (err) => {
-        console.error('[TCP] Error:', err.message);
-        ws.close();
+
+    const { FrameReader } = await framing;
+    const reader = new FrameReader();
+
+    // TCP may join or split messages; the browser always gets them one by one
+    tcp.on('data', (chunk) => {
+        for (const frame of reader.push(chunk.toString('latin1'))) {
+            if (ws.readyState === WebSocket.OPEN) ws.send(frame);
+        }
     });
+});
+
+web.on('error', (err) => {
+    console.error(err.code === 'EADDRINUSE' ? `[ERROR] Port ${WEB_PORT} is already in use` : err);
+    process.exit(1);
+});
+web.listen(WEB_PORT, () => {
+    console.log(`[WEB] http://localhost:${WEB_PORT}`);
+    console.log(`[INFO] Bridging WebSocket <-> ${TCP_HOST}:${TCP_PORT}`);
 });

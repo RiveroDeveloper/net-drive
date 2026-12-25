@@ -27,29 +27,12 @@ if %ERRORLEVEL% neq 0 (
 echo [OK] Dependencies installed
 echo.
 
-echo [3/3] Starting services...
+echo [3/3] Starting the web client...
 echo.
-echo  - WebSocket-TCP bridge: ws port 8080
-echo  - Web UI: http://localhost:3000
+echo  - Web client and WebSocket bridge: http://localhost:8080
 echo.
 echo IMPORTANT: Start the C server first.
 echo.
 
-start "WebSocket Bridge" cmd /k "node server.js"
-timeout /t 2 /nobreak >nul
-start "HTTP Server" cmd /k "npx http-server -p 3000 -o"
-
-echo.
-echo ========================================
-echo   SERVICES STARTED
-echo ========================================
-echo.
-echo Press any key to stop services shown below...
-pause >nul
-
-taskkill /FI "WindowTitle eq WebSocket Bridge*" /F >nul 2>nul
-taskkill /FI "WindowTitle eq HTTP Server*" /F >nul 2>nul
-
-echo.
-echo Services stopped.
-pause
+start "" http://localhost:8080
+node server.js
