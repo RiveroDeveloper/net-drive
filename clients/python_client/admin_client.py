@@ -1,9 +1,9 @@
 import socket
-import threading
 import customtkinter as ctk
 from tkinter import messagebox
-import re
 import sys
+
+from ptt import FrameReader, create_message
 
 SERVER_IP = "127.0.0.1"
 SERVER_PORT = 2000
@@ -18,55 +18,26 @@ if len(sys.argv) >= 2:
         sys.exit(1)
 
 client = None
+reader = None
 authenticated = False
 user_role = None
 username = None
 
 
-def send_message(action, data):
-    """Send a PTT-format message (space padding, no embedded NULs)."""
-    action_padded = action.ljust(12)[:12]
-    data_padded = data.ljust(150)[:150]
-    message = f"PTT{action_padded}{data_padded}END"
-    
-    print(f"[SEND] Outgoing message ({len(message)} chars):")
-    print(f"   Header: {message[:3]}")
-    print(f"   Action: '{message[3:15]}'")
-    print(f"   Data (first 30): '{message[15:45]}'")
-    print(f"   Footer: {message[-3:]}")
-    
-    client.sendall(message.encode('utf-8'))
+def send_message(action, data=""):
+    client.sendall(create_message(action, data))
 
-def parse_response(raw_data):
-    """Parse server response bytes."""
-    try:
-        if b"PTT" in raw_data and b"END" in raw_data:
-            ptt_idx = raw_data.index(b"PTT")
-            end_idx = raw_data.index(b"END")
-            
-            action_start = ptt_idx + 3
-            action_end = action_start + 12
-            data_start = action_end
-            data_end = end_idx
-            
-            action_bytes = raw_data[action_start:action_end]
-            action = action_bytes.decode('utf-8', errors='ignore').strip().rstrip('\x00')
-            
-            data_bytes = raw_data[data_start:data_end]
-            response_data = data_bytes.decode('utf-8', errors='ignore').strip().rstrip('\x00')
-            
-            print(f"[PARSE] OK — action='{action}', data='{response_data[:50]}'")
-            return action, response_data
-    except Exception as e:
-        print(f"[ERROR] Parse error: {e}")
-        import traceback
-        traceback.print_exc()
-    
-    return None, None
+
+def read_reply():
+    """Answer to the last request; telemetry that arrived meanwhile is skipped."""
+    while True:
+        action, data = reader.read()
+        if action != "DATA":
+            return action, data
 
 
 def login(user, password):
-    global authenticated, user_role, username, client
+    global authenticated, user_role, username, client, reader
     
     try:
         client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -78,14 +49,11 @@ def login(user, password):
         print(f"[LOGIN] Sending LOGIN: user='{user}'")
         send_message("LOGIN", login_data)
         
-        print("[LOGIN] Waiting for server response...")
-        response = client.recv(1024)
-        print(f"[LOGIN] Received ({len(response)} bytes): {response[:100]}")
+        client.settimeout(10)
+        reader = FrameReader(client)
+        action, data = reader.read()
         
-        action, data = parse_response(response)
-        print(f"[LOGIN] Parsed — action='{action}', data='{data}'")
-        
-        if action == "OK" and "AUTH_OK" in data:
+        if action == "OK" and data.startswith("AUTH_OK"):
             authenticated = True
             username = user
             
@@ -109,65 +77,34 @@ def login(user, password):
 def send_command(cmd):
     try:
         send_message("COMMAND", cmd)
+        action, _ = read_reply()
         
-        for _ in range(3):
-            response = client.recv(1024)
-            action, data = parse_response(response)
-            
-            if action == "DATA":
-                continue
-            
-            if action == "OK":
-                return True, "Command executed"
-            elif action == "DENIED":
-                return False, "Permission denied"
-            else:
-                return False, f"Unexpected response: {action}"
-        
-        return False, "No response for command"
+        if action == "OK":
+            return True, "Command executed"
+        if action == "DENIED":
+            return False, "Permission denied"
+        if action == "ERROR":
+            return False, "The vehicle could not run it"
+        return False, "The server closed the connection"
     except Exception as e:
         return False, str(e)
 
 def list_users():
     try:
         print("[LIST] Requesting user list...")
-        send_message("LIST", "")
+        send_message("LIST")
+        action, data = read_reply()
+        if action != "OK":
+            print(f"[LIST] Could not get list — action='{action}'")
+            return []
         
-        for _ in range(3):
-            response = client.recv(1024)
-            action, data = parse_response(response)
-            
-            if action == "DATA":
-                continue
-            
-            print(f"[LIST] LIST reply — action='{action}', data='{data}'")
-            
-            if action == "OK":
-                users = []
-                user_entries = data.split(',')
-                
-                for entry in user_entries:
-                    entry = entry.strip()
-                    if not entry or 'NONE' in entry:
-                        continue
-                    
-                    parts = entry.split(':')
-                    if len(parts) >= 3:
-                        users.append({
-                            'user': parts[0],
-                            'role': parts[1],
-                            'ip': parts[2],
-                            'port': 'N/A'
-                        })
-                        print(f"  [USER] {parts[0]} - {parts[1]} - {parts[2]}")
-                
-                print(f"[LIST] Total users: {len(users)}")
-                return users
-            else:
-                print(f"[LIST] Could not get list — action='{action}'")
-        
-        print("[LIST] No LIST reply after retries")
-        return []
+        users = []
+        for entry in data.split(','):
+            parts = entry.strip().split(':')
+            if len(parts) >= 3 and parts[1] != 'NONE':
+                users.append({'user': parts[0], 'role': parts[1], 'ip': parts[2]})
+        print(f"[LIST] Total users: {len(users)}")
+        return users
     except Exception as e:
         print(f"[ERROR] list_users: {e}")
         import traceback

@@ -2,6 +2,7 @@ import socket
 import threading
 import telemetry_client as tc
 import car as car_module
+from ptt import FrameReader, create_message
 import re
 import time
 import sys
@@ -20,40 +21,10 @@ if len(sys.argv) >= 2:
         sys.exit(1)
 
 client = None
+reader = None
 authenticated = False
 running = True
 response = ""
-
-# ====== PTT helpers ======
-def create_message(action, data):
-    """Build a PTT wire message."""
-    action_padded = action.ljust(12)[:12]
-    data_padded = data.ljust(150)[:150]
-    return f"PTT{action_padded}{data_padded}END"
-
-def parse_response(raw_data):
-    """Parse server frame."""
-    try:
-        if b"PTT" in raw_data and b"END" in raw_data:
-            ptt_idx = raw_data.index(b"PTT")
-            end_idx = raw_data.index(b"END")
-            
-            action_start = ptt_idx + 3
-            action_end = action_start + 12
-            data_start = action_end
-            data_end = end_idx
-            
-            action_bytes = raw_data[action_start:action_end]
-            action = action_bytes.decode('utf-8', errors='ignore').strip()
-            
-            data_bytes = raw_data[data_start:data_end]
-            data = data_bytes.decode('utf-8', errors='ignore').strip()
-            
-            return action, data
-    except Exception as e:
-        print(f"[ERROR] Parse error: {e}")
-    
-    return None, None
 
 def parse_telemetry(data):
     """Parse DATA: speed=X;dir=Y;battery=Z;temp=W"""
@@ -84,7 +55,7 @@ def format_direction(degrees):
 # ====== Connect + LOGIN ======
 def connect_and_auth(username, password):
     """Connect to server and authenticate."""
-    global client, authenticated
+    global client, reader, authenticated
     
     try:
         client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -95,12 +66,12 @@ def connect_and_auth(username, password):
         login_data = f"{username};{password}"
         message = create_message("LOGIN", login_data)
         print(f"[LOGIN] Authenticating as '{username}'...")
-        client.sendall(message.encode('utf-8'))
+        client.sendall(message)
         
-        response_pkt = client.recv(1024)
-        action, data = parse_response(response_pkt)
+        reader = FrameReader(client)
+        action, data = reader.read()
         
-        if action == "OK" and "AUTH_OK" in data:
+        if action == "OK" and data.startswith("AUTH_OK"):
             authenticated = True
             print("[LOGIN] Authentication successful")
             
@@ -130,20 +101,18 @@ def receive_thread():
     
     while running and authenticated:
         try:
-            data = client.recv(1024)
-            if not data:
+            action, content = reader.read()
+            if action is None:
                 print("[ERROR] Server closed connection")
                 running = False
                 break
-            
-            action, content = parse_response(data)
             
             if action == "DATA":
                 parsed = parse_telemetry(content)
                 if parsed:
                     speed, temp, direction, battery = parsed
                     
-                    car_module.car.updateState(speed, direction, battery, temp)
+                    car_module.car.updateState(speed, temp, direction, battery)
                     
                     response = "OK"
                     
@@ -161,12 +130,10 @@ def response_thread():
     try:
         while running:
             if not response:
-                print("[CLIENT] No pending STATUS to send")
-                time.sleep(2)    
+                time.sleep(2)
             else:
                 print(f"[STATUS]", response)
-                pttresponse = "PTT" + "STATUS" + "      " + response + "END"
-                client.sendall(pttresponse.encode('utf-8'))
+                client.sendall(create_message("STATUS", response))
                 response = ""
     finally:
         client.close() 
