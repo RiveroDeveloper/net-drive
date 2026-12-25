@@ -32,41 +32,40 @@ void serialize_message(ProtocolMessage msg, char *buffer) {
     snprintf(buffer, 170, "PTT%s%sEND", action_padded, data_padded);
 }
 
-int parse_message(const char *raw, ProtocolMessage *msg) {
-    const char *ptt = strstr(raw, "PTT");
-    const char *end = strstr(raw, "END");
-    
-    if (!ptt || !end || end <= ptt) {
-        return -1;
+static void copy_trimmed(char *to, size_t size, const char *from, int len) {
+    while (len > 0 && (from[len - 1] == ' ' || from[len - 1] == '\0')) len--;
+    if (len > (int)size - 1) len = size - 1;
+    memcpy(to, from, len);
+    to[len] = '\0';
+}
+
+/*
+ * Takes the first message out of a stream buffer (NUL-terminated at buffer[len]).
+ * Returns the bytes used, 0 if the message is still incomplete, or minus the
+ * bytes to throw away if they are not a message. Unpadded messages are accepted.
+ */
+int next_message(const char *buffer, int len, ProtocolMessage *msg) {
+    if (len == 0) return 0;
+    if (strncmp(buffer, "PTT", len < 3 ? len : 3) != 0) {
+        const char *start = strstr(buffer + 1, "PTT");
+        return start ? -(int)(start - buffer) : -len;
     }
-    
-    memcpy(msg->action, ptt + 3, 12);
-    msg->action[11] = '\0';
-    
-    for (int i = 11; i >= 0; i--) {
-        if (msg->action[i] == ' ' || msg->action[i] == '\0') {
-            msg->action[i] = '\0';
-        } else {
-            break;
-        }
+
+    int size = 0;
+    if (len >= FRAME_SIZE && memcmp(buffer + FRAME_SIZE - 3, "END", 3) == 0) {
+        size = FRAME_SIZE;
+    } else if (len > 15) {
+        const char *end = strstr(buffer + 15, "END");
+        if (end && end - buffer < FRAME_SIZE) size = end - buffer + 3;
     }
-    
-    const char *data_start = ptt + 3 + 12;
-    int data_len = end - data_start;
-    if (data_len > 149) data_len = 149;
-    if (data_len > 0) {
-        memcpy(msg->data, data_start, data_len);
-        msg->data[data_len] = '\0';
-    } else {
-        msg->data[0] = '\0';
-    }
-    
-    return 0;
+    if (size == 0) return len >= FRAME_SIZE ? -3 : 0;
+
+    copy_trimmed(msg->action, sizeof(msg->action), buffer + 3, 12);
+    copy_trimmed(msg->data, sizeof(msg->data), buffer + 15, size - 18);
+    return size;
 }
 
 void parse_login_data(const char *data, char *username, char *password) {
-    printf("[PARSE_LOGIN] Data: '%s' (len=%zu)\n", data, strlen(data));
-    
     const char *semicolon = strchr(data, ';');
     
     if (semicolon) {
@@ -85,8 +84,6 @@ void parse_login_data(const char *data, char *username, char *password) {
             pwd_len++;
         }
         password[pwd_len] = '\0';
-        
-        printf("[PARSE_LOGIN] Username: '%s', Password: '%s'\n", username, password);
     } else {
         printf("[PARSE_LOGIN] No ';' in data\n");
         username[0] = '\0';
