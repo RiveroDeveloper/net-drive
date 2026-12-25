@@ -134,17 +134,14 @@ void get_active_users_list(char *buffer, size_t size) {
     
     for (int i = 0; i < MAX_SESSIONS; i++) {
         if (active_sessions[i].is_authenticated) {
-            if (!first) {
-                offset += snprintf(buffer + offset, size - offset, ",");
-            }
-            
             const char *role_str = (active_sessions[i].role == ROLE_ADMIN) ? "ADMIN" : "OBSERVER";
-            offset += snprintf(buffer + offset, size - offset,
-                "%s:%s:%s",
-                active_sessions[i].username,
-                role_str,
-                active_sessions[i].ip
-            );
+            char entry[MAX_USERNAME + 32];
+            int len = snprintf(entry, sizeof(entry), "%s%s:%s:%s", first ? "" : ",",
+                active_sessions[i].username, role_str, active_sessions[i].ip);
+            // The list travels in one message: stop at the last user that fits whole
+            if (offset + len >= (int)size) break;
+            memcpy(buffer + offset, entry, len + 1);
+            offset += len;
             first = false;
         }
     }
