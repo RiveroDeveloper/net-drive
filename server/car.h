@@ -1,6 +1,7 @@
 #ifndef CAR_H
 #define CAR_H
 #include <stddef.h>
+#include <stdbool.h>
 
 struct CarState {
     int speed;       // km/h
@@ -10,7 +11,8 @@ struct CarState {
 };
 
 void initCar(struct CarState *car);
-void updateCarTelemetry(struct CarState *car, const char *command);
+bool updateCarTelemetry(struct CarState *car, const char *command);
+void restCar(struct CarState *car);
 void generateCarTelemetry(struct CarState car, char *buffer, size_t size);
 
 #endif
