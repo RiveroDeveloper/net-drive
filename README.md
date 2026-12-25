@@ -31,7 +31,9 @@ Three main parts:
 - Single web UI with login
 - UI adapts to Admin vs Observer
 - WebSocket–TCP bridge to the C server
-- Telemetry view and admin controls
+- Layered top-down map (Canvas 2D, no libraries): blocks, trees and the vehicle have height and shade
+- Telemetry view and admin controls, also with the arrow keys
+- Reconnects by itself, and can simulate the vehicle in the browser when there is no server
 - STATUS OK/ERROR every 2 seconds
 
 ## PTT protocol (Proprietary Telemetry Transfer)
@@ -49,12 +51,12 @@ PTT + ACTION (12 bytes) + DATA (150 bytes) + END
 - **DATA**: 150 space-padded bytes, payload  
 - **END**: 3-byte trailer  
 
-Total: **168 bytes** per frame.
+Total: **168 bytes** per frame. TCP may split or join frames, so every client reads them through a frame reader (`ptt.py`, `app/frames.mjs`).
 
 ### Actions
 
 - **LOGIN**: `username;password`
-- **OK** / **ERROR** / **DENIED**: server responses
+- **OK** / **ERROR** / **DENIED**: server responses (`ERROR` carries `COMMAND_FAILED` or `SERVER_FULL` when relevant)
 - **DATA**: `speed=X;dir=Y;battery=Z;temp=W`
 - **COMMAND**: vehicle command string
 - **LIST**: list connected users (Admin)
@@ -65,7 +67,7 @@ Total: **168 bytes** per frame.
 1. Client connects to TCP port 2000 (default).  
 2. Client sends **LOGIN**.  
 3. Server answers **OK** (token + role) or **ERROR**.  
-4. Server sends **DATA** every 10 s to authenticated clients.  
+4. Server sends **DATA** right after login, after every command and every 10 s to authenticated clients.  
 5. Client sends **STATUS** every 2 s.  
 6. Server counts consecutive errors; drops client after 3.  
 7. Admin clients may send **COMMAND**.  
@@ -105,7 +107,7 @@ Each client keeps a `response` flag: `""`, `"OK"`, or `"ERROR"`. A thread every 
 - **SLOW DOWN** — −10 km/h (min 0)  
 - **TURN LEFT** / **TURN RIGHT** — ±45°  
 
-Battery drops 1% per command; temperature reacts to movement.
+Battery drops 1% per command; temperature reacts to movement. With an empty battery the vehicle stops and rejects **SPEED UP**. While parked it recharges 1% every 10 s and cools down.
 
 ## Requirements
 
@@ -162,19 +164,17 @@ The folder name is `clients/js client` (space). Quote it in shells.
 ```bash
 cd "clients/js client"
 npm install
-# Terminal 1 – WebSocket bridge (TCP default 2000)
-node server.js
-node server.js 3000
-# Terminal 2 – static files
-npx http-server -p 3000
-# Open http://localhost:3000
+node server.js        # TCP default 2000
+node server.js 3000   # another TCP port
+# Open http://localhost:8080
 ```
+
+`server.js` serves the page and bridges WebSocket to TCP on the same port. Set `PORT` or `TCP_HOST` to change them.
 
 ### Ports
 
 - TCP server: **2000** (default)  
-- WebSocket bridge: **8080**  
-- HTTP (your choice): e.g. **3000**  
+- Web page and WebSocket bridge: **8080**  
 
 All clients must target the **same TCP port** as the C server.
 
@@ -242,11 +242,13 @@ netride/
 │   └── server.log          # generated
 ├── clients/
 │   ├── python_client/
-│   │   ├── client.py, admin_client.py, telemetry_client.py, car.py
+│   │   ├── client.py, admin_client.py, telemetry_client.py, car.py, ptt.py
 │   │   ├── requirements.txt
 │   │   └── images/auto.png
 │   └── js client/
 │       ├── index.html, server.js, package.json
+│       ├── app/             # app.js, scene.js, links.js, frames.mjs, app.css
+│       ├── assets/          # typeface and its license note
 │       └── images/auto.png
 ├── .gitignore
 └── README.md
@@ -276,7 +278,7 @@ netride/
 |--------|--------|
 | Won’t compile | `gcc --version`, pthread, MinGW/WSL on Windows |
 | Python won’t connect | Server running, host/port, firewall |
-| Web client | Bridge + HTTP server + C server running; hard refresh |
+| Web client | `node server.js` + C server running; hard refresh |
 | Commands ignored | User must be ADMIN; server logs |
 | Random disconnect | `server.log`, STATUS ERROR count (3 strikes) |
 | No log file | Write permissions; `logger.c` linked in binary |
